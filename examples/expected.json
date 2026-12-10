@@ -1,0 +1,13 @@
+{
+  "on-time": "YES",
+  "empty": "NO",
+  "late": "UNKNOWN",
+  "queued": "UNKNOWN",
+  "outage": "UNKNOWN",
+  "pagination": "UNKNOWN",
+  "api-error": "UNKNOWN",
+  "late-coverage": "UNKNOWN",
+  "mixed": "YES",
+  "boundary": "YES",
+  "outside": "NO"
+}
