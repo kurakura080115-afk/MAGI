@@ -1,84 +1,99 @@
-# MAGI
+# MAGI · Audit decision-time replay
 
-MAGI is an early-stage research repository for testing a narrow question:
+**Would your backtest still make the same call with only the evidence it could use then?**
 
-> **Are ordinary timestamps enough to reconstruct what was actually knowable at a decision point?**
+MAGI checks event logs for two ways a replay can mislead you. A late record
+can slip into an earlier decision. A collector outage can look like zero events.
+Run the audit locally on JSON Lines with Python 3.11+ and no runtime dependencies.
 
-This repository does **not** assume the answer is “no.”
-The goal is to compare simple timestamp-based baselines with stronger evidence-tracking approaches and let reproducible experiments decide what is actually necessary.
+## Reproduce one mistake
 
-## Why this exists
+At 12:05 a service asks whether any alerts occurred from 12:00 through 12:04.
+An alert occurred at 12:02. The collector received it at 12:08 and the index
+exposed it at 12:09. There was no proof of complete coverage at 12:05.
 
-In real-world collection pipelines, several different things can be confused:
+| Replay rule | Answer at 12:05 | Why |
+|---|---|---|
+| A · Event time | YES | The final export includes the 12:02 alert. |
+| B · Acquisition time | NO | The collector had no matching record yet. |
+| U · Availability time | NO | The index had no matching record yet. |
+| G · Availability + coverage | **UNKNOWN** | Nothing usable established either answer. |
 
-- an event happened,
-- a source published something,
-- a collector observed it,
-- the system acquired it,
-- the evidence became available to a decision process.
+Adding a second timestamp changed the direction of the error. What evidence
+would justify NO? Compare the **empty** and **outage** cases below.
 
-Those times can differ.
+### Try all 11 cases
 
-A database row with a timestamp may also be missing for many reasons: the event never happened, the collector was down, pagination was incomplete, an API failed, or the evidence arrived later.
+From a checkout on macOS or Linux, no install or API key needed.
 
-MAGI starts from a conservative rule:
-
-> **Not observed is not the same as did not happen.**
-
-The project will test when that distinction materially changes replay, auditability, or decisions—and when a simpler design is sufficient.
-
-## Current scope
-
-This repository is intentionally small. The first experiments focus on:
-
-1. `event_time` — when the underlying event occurred.
-2. `acquired_at` — when the system obtained the evidence.
-3. `decision_time` — the point in time whose information set we want to reconstruct.
-4. coverage gaps — intervals where the collector cannot support strong negative conclusions.
-5. late-arriving evidence — evidence about past events that was unavailable at the original decision time.
-
-The first baseline is deliberately simple: **timestamp-only**.
-
-Future experiments may compare:
-
-- event timestamp only,
-- event time + acquisition time,
-- bitemporal representations,
-- acquisition logs,
-- explicit coverage / missingness,
-- provenance and derivation metadata.
-
-## Non-goal
-
-This repository is **not** intended to prove that a complex architecture is always better.
-
-If a simpler timestamp-based design provides the same guarantees with lower implementation and maintenance cost, that is a valid and useful result.
-
-## Minimal example
-
-```python
-from datetime import datetime, timezone
-from magi_evidence import EvidenceRecord, visible_at
-
-record = EvidenceRecord(
-    event_time=datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc),
-    acquired_at=datetime(2026, 12, 9, 12, 8, tzinfo=timezone.utc),
-    payload={"claim": "example"},
-)
-
-decision_time = datetime(2026, 12, 9, 12, 5, tzinfo=timezone.utc)
-
-assert visible_at(record, decision_time) is False
+```sh
+git clone https://github.com/kurakura080115-afk/MAGI.git
+cd MAGI
+PYTHONPATH=src python3 examples/compare.py
 ```
 
-The event happened before the decision, but the evidence had not yet been acquired. A historical replay should not silently give the decision process information it did not have.
+| Rule | Wrong YES | Wrong NO | Wrong UNKNOWN | Cases with leakage |
+|---|---:|---:|---:|---:|
+| A | 2 | 4 | 0 | 3 |
+| B | 1 | 5 | 0 | 1 |
+| U | 0 | 6 | 0 | 0 |
+| G | 0 | 0 | 0 | 0 |
 
-## Status
+These are **synthetic regression cases** with [declared expectations](examples/expected.json).
+They test a policy. They cannot estimate prevalence or prove that a new architecture
+is needed. In **mixed**, all four answers are correct, yet A uses an extra record
+that arrived too late. In **on-time**, A alone suffices.
 
-Very early research prototype.
+[Protocol and scoring](docs/protocol-v1.md) · [Input cases](examples/cases.jsonl) · [Research plan](docs/experiment_plan.md)
 
-The repository is being built incrementally from small reproducible failure cases before introducing larger abstractions.
+## Check your own data
 
-## License
+Each line describes one decision, one query and its matching records from a
+later export. Start with the [input guide](docs/input.md) or edit one line of
+the example file. The CLI writes one JSON object per decision to stdout.
 
-MIT
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+magi-audit examples/cases.jsonl
+magi-audit --check examples/cases.jsonl  # exits 1 on purpose
+```
+
+Use `--check` in CI to flag an event-time replay that admits unavailable
+records or disagrees with the guarded answer. Exit codes are 0 for success,
+1 for findings in check mode and 2 for invalid input. Use `-` for stdin.
+The command validates the entire batch in memory before printing results.
+
+### Python API
+
+```python
+from magi_evidence import audit
+
+snapshot = {
+    "id": "alerts-eu",
+    "start": "2026-01-01T12:00:00Z",
+    "end": "2026-01-01T12:04:00Z",
+    "decision_time": "2026-01-01T12:05:00Z",
+    "records": [],
+}
+assert audit(snapshot)["G"] == "UNKNOWN"
+
+snapshot["coverage"] = {"status": "complete", "known_at": "2026-01-01T12:05:00Z"}
+assert audit(snapshot)["G"] == "NO"
+```
+
+Only use a complete claim when you can substantiate it. MAGI trusts your
+timestamps and scope. The diagnostic fields intentionally reveal later evidence.
+Keep them out of decision features. The original [visible_at API](examples/late_arrival.py)
+checks acquisition alone.
+
+## Development
+
+```sh
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+Early research software. A useful contribution is a small case where a simpler
+rule suffices or the guarded rule fails. See [contributing](CONTRIBUTING.md).
+Released under the [MIT license](LICENSE).
